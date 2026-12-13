@@ -365,7 +365,9 @@ def create_app(engine: Engine, *, on_restart: Callable[[], None] | None = None) 
     )
     def create_job(
         params: Annotated[str, Form(description="JSON of JobParams")],
-        audio: Annotated[UploadFile, File(description="The audio (or video) file")],
+        audio: Annotated[
+            UploadFile, File(description="The audio (or video) file", json_schema_extra={"format": "binary"})
+        ],
     ) -> JobStatus:
         try:
             parsed = JobParams.model_validate(json.loads(params))

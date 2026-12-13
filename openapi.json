@@ -2077,6 +2077,7 @@
           },
           "audio": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "Audio",
             "description": "The audio (or video) file"
