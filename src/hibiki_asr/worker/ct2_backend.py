@@ -11,8 +11,8 @@ from faster_whisper.audio import pad_or_trim
 from faster_whisper.tokenizer import Tokenizer
 from faster_whisper.transcribe import get_compression_ratio, get_suppressed_tokens
 
+from ..pipeline.batch import DecodeOptions
 from ..pipeline.segments import WindowDecode, decode_segments
-from ..pipeline.transcribe import DecodeOptions
 
 
 class Ct2Whisper:

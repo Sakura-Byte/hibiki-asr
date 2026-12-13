@@ -3199,8 +3199,22 @@
             "type": "integer",
             "maximum": 32.0,
             "minimum": 1.0,
-            "title": "Max Parallel Jobs",
-            "default": 4
+            "title": "Max Parallel Jobs"
+          },
+          "decode_batch_size": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "auto"
+              },
+              {
+                "type": "integer",
+                "maximum": 32.0,
+                "minimum": 1.0
+              }
+            ],
+            "title": "Decode Batch Size",
+            "default": "auto"
           },
           "parallel_vram_per_job_mb": {
             "type": "integer",
@@ -3273,7 +3287,7 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Generation",
-            "description": "Extra faster-whisper transcribe() arguments, merged over the defaults."
+            "description": "Window decoding options, merged over the defaults."
           }
         },
         "additionalProperties": false,

@@ -15,8 +15,8 @@ from mlx_whisper import decoding, whisper
 from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
 from mlx_whisper.tokenizer import get_tokenizer
 
+from ..pipeline.batch import DecodeOptions
 from ..pipeline.segments import WindowDecode, decode_segments
-from ..pipeline.transcribe import DecodeOptions
 from .ct2_weights import UnsupportedModel, dimensions, iter_whisper_weights, read_index
 
 logger = logging.getLogger(__name__)

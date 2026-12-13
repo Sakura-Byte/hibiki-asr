@@ -7,18 +7,19 @@ written against two small protocols so it can be tested without a GPU or model.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import numpy as np
 
+from .batch import BatchLimit, WindowDecoder, decode_batch
 from .cancel import CancelCheck, never_cancelled
 from .chunking import create_contiguous_chunks, speech_spans_from_vad
 from .merge import MergeOptions, enforce_timeline, merge_segments
 from .segments import WindowDecode
 from .speech_map import SpeechTimeMap, concat_speech
-from .types import MAX_CHUNK_DURATION_S, WHISPER_SAMPLING_RATE, Segment
+from .types import MAX_CHUNK_DURATION_S, WHISPER_SAMPLING_RATE, PipelineStats, Segment
 from .vad import VadOptions
 
 logger = logging.getLogger(__name__)
@@ -46,24 +47,6 @@ class SpeechDetector(Protocol):
         check: CancelCheck = ...,
         on_window: Callable[[int, int], None] | None = ...,
     ) -> list[dict[str, int]]: ...
-
-
-@dataclass(frozen=True)
-class DecodeOptions:
-    language: str
-    task: str
-    temperature: float = 0.0
-    max_initial_timestamp: float = 1.0
-    repetition_penalty: float = 1.1
-    beam_size: int = 1
-    initial_prompt: str | None = None
-    max_new_tokens: int = 224
-
-
-class WindowDecoder(Protocol):
-    device: str
-
-    def decode_windows(self, windows: Sequence[np.ndarray], options: DecodeOptions) -> list[WindowDecode]: ...
 
 
 @dataclass(frozen=True)
@@ -99,6 +82,7 @@ class PipelineOptions:
     generation: Mapping[str, Any] = field(default_factory=lambda: dict(DEFAULT_GENERATION))
     chunk_target_s: float = MAX_CHUNK_DURATION_S
     split_window_factor: float = 0.4
+    decode_batch_size: int = 4
 
 
 @dataclass(frozen=True)
@@ -107,6 +91,7 @@ class PipelineResult:
     duration_s: float
     speech_s: float
     chunk_count: int
+    pipeline: PipelineStats
 
 
 def _ms(seconds: float) -> int:
@@ -125,6 +110,7 @@ def run_pipeline(
     options: PipelineOptions,
     check: CancelCheck = never_cancelled,
     on_progress: ProgressFn = _noop_progress,
+    batch_limit: BatchLimit | None = None,
 ) -> PipelineResult:
     """Transcribe ``audio`` (float32 mono, 16 kHz) into cleaned-up segments.
 
@@ -134,6 +120,10 @@ def run_pipeline(
     if options.chunk_target_s <= 0:
         raise ValueError("chunk_target_s must be greater than 0")
 
+    if not 1 <= options.decode_batch_size <= 32:
+        raise ValueError("decode_batch_size must be between 1 and 32")
+    limit = batch_limit or BatchLimit()
+    stats = PipelineStats(batch_size=min(options.decode_batch_size, limit.size))
     sr = WHISPER_SAMPLING_RATE
     duration = len(audio) / sr
 
@@ -144,7 +134,7 @@ def run_pipeline(
     speech_s = sum(c["end"] - c["start"] for c in outer) / sr
     if not outer:
         logger.info("no speech detected in %.1fs of audio", duration)
-        return PipelineResult([], duration, 0.0, 0)
+        return PipelineResult([], duration, 0.0, 0, stats)
 
     chunks = create_contiguous_chunks(
         speech_spans_from_vad(outer, sr),
@@ -155,6 +145,31 @@ def run_pipeline(
     logger.info("planned %d chunk(s) for %.1fs of audio (%.1fs speech)", len(chunks), duration, speech_s)
 
     segments: list[Segment] = []
+    pending: list[Window] = []
+
+    def flush(done: int) -> None:
+        while pending:
+            batch = pending[: stats.batch_size]
+            del pending[: len(batch)]
+            results = decode_batch(
+                model,
+                [win.audio for win in batch],
+                options.language,
+                options.task,
+                options.generation,
+                limit,
+                stats,
+                check,
+            )
+            for win, decoded in zip(batch, results, strict=True):
+                produced, tail = restore(win, decoded, check, stats)
+                segments.extend(produced)
+                if tail is not None:
+                    stats.refills += 1
+                    pending.append(tail)
+        fraction = _VAD_SHARE + (1 - _VAD_SHARE) * done / len(chunks)
+        on_progress("transcribing", fraction, f"transcribed chunk {done}/{len(chunks)}")
+
     for chunk in chunks:
         check()
         start = max(0, min(len(audio), round(chunk.start * sr)))
@@ -164,35 +179,25 @@ def run_pipeline(
 
         inner = vad.speech_chunks(audio[start:end], options.vad, check=check)
         if inner:
-            window: Window | None = Window(
-                concat_speech(audio[start:end], inner), SpeechTimeMap(inner, sr), start
-            )
-            while window:
-                check()
-                params = decode_options(options, window, 0.0)
-                (decoded,) = model.decode_windows([window.audio], params)
-                produced, window = restore(window, decoded, check)
-                segments.extend(produced)
-        fraction = _VAD_SHARE + (1 - _VAD_SHARE) * (chunk.end / duration if duration else 1.0)
-        on_progress("transcribing", min(fraction, 1.0), f"transcribed chunk {chunk.index + 1}/{len(chunks)}")
+            stats.windows += 1
+            pending.append(Window(concat_speech(audio[start:end], inner), SpeechTimeMap(inner, sr), start))
+        if len(pending) >= stats.batch_size or chunk.index + 1 == len(chunks):
+            flush(chunk.index + 1)
 
     merged = merge_segments(segments, options.merge)
     final = enforce_timeline(merged, options.merge.max_duration_ms if options.merge.enabled else None)
-    return PipelineResult(final, duration, speech_s, len(chunks))
+    return PipelineResult(final, duration, speech_s, len(chunks), stats)
 
 
-def decode_options(options: PipelineOptions, window: Window, temperature: float) -> DecodeOptions:
-    generation = dict(options.generation)
-    generation.pop("temperature", None)
-    return DecodeOptions(options.language, options.task, temperature, min(1.0, window.length), **generation)
-
-
-def restore(window: Window, decoded: WindowDecode, check: CancelCheck) -> tuple[list[Segment], Window | None]:
+def restore(
+    window: Window, decoded: WindowDecode, check: CancelCheck, stats: PipelineStats
+) -> tuple[list[Segment], Window | None]:
     produced = []
     last = 0.0
     for raw in decoded.segments:
         check()
         if raw.start >= window.length - 0.05:
+            stats.dropped_padding += 1
             continue
         end = min(raw.end, window.length)
         if not 0 <= raw.start < end:

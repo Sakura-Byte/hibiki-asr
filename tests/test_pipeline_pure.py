@@ -344,3 +344,40 @@ def test_twenty_seconds_of_speech_in_a_longer_chunk_never_maps_padding():
         options=PipelineOptions("ja", "translate"),
     )
     assert result.segments == [Segment(3000, 22000, "real")]
+    assert result.pipeline.dropped_padding == 4
+
+
+def test_batch_and_sequential_agree_and_only_retry_low_scores():
+    class Decoder:
+        def __init__(self):
+            self.calls = []
+
+        def decode_windows(self, windows, options):
+            indices = [int(a[0]) for a in windows]
+            self.calls.append((options.temperature, indices))
+            return [
+                WindowDecode(
+                    [RawSegment(0, 2, str(i))],
+                    -2 if i else 0,
+                    0.8 if i == 3 else 0,
+                    4.5,
+                    options.temperature,
+                    False,
+                )
+                for i in indices
+            ]
+
+    def run(size):
+        model = Decoder()
+        result = run_pipeline(
+            model=model,
+            audio=np.repeat(np.arange(4), 30 * SR),
+            vad=FakeVad([(0, 120)]),
+            options=PipelineOptions("ja", "translate", decode_batch_size=size),
+        )
+        return result, model.calls
+
+    batched, calls = run(4)
+    assert calls == [(0, [0, 1, 2, 3]), (0.2, [1, 2])]
+    assert batched.pipeline.fallbacks == 2 and batched.pipeline.batches == 2
+    assert batched.segments == run(1)[0].segments

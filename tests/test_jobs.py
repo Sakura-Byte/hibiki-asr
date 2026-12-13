@@ -529,7 +529,7 @@ def test_oom_reduces_parallel_admission(harness, error):
         release.wait(5)
         worker.emit(RunFailed("INFERENCE_FAILED", error, "", []))
 
-    h = harness(oom, cooperative, parallel_probe_seconds=0.1)
+    h = harness(oom, cooperative, max_parallel_jobs=2, parallel_probe_seconds=0.1)
     h.jobs._memory_probe = lambda _: 16000
     first, second = h.submit("1", variant="cuda"), h.submit("2", variant="cuda")
     h.wait_until(lambda: h.jobs.get(second).progress > 0)
@@ -619,7 +619,7 @@ def test_mac_native_crash_reduces_admission(harness):
         release.wait(5)
         worker.crash(-6)
 
-    h = harness(native_abort, cooperative, device="mlx", parallel_probe_seconds=0.1)
+    h = harness(native_abort, cooperative, device="mlx", max_parallel_jobs=2, parallel_probe_seconds=0.1)
     h.jobs._memory_probe = lambda _: 16000
     first, second = h.submit("1", variant="mlx"), h.submit("2", variant="mlx")
     h.wait_until(lambda: h.jobs.get(second).progress > 0)

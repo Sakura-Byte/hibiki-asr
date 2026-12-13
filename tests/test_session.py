@@ -347,3 +347,23 @@ def test_a_working_apple_gpu_runs_the_model_on_mlx_and_the_vad_on_the_cpu() -> N
         False,
     )
     assert result.findings == []
+
+
+def test_oom_halves_batch_size_for_the_lifetime_of_worker():
+    calls = []
+
+    class Limited(FakeModel):
+        def decode_windows(self, windows, options):
+            calls.append(len(windows))
+            if len(windows) > 1:
+                raise RuntimeError("CUDA out of memory")
+            return super().decode_windows(windows, options)
+
+    loaders = make_loaders(hw(), rt(0))
+    loaders.load_model = lambda *a: Limited("cpu", "int8")
+    loaders.decode = lambda _: np.zeros(120 * SR)
+    session = WorkerSession(loaders)
+    for _ in range(2):
+        result, _ = run(session)
+        assert isinstance(result, RunResult)
+    assert calls == [4, 2] + [1] * 8

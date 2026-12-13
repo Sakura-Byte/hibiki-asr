@@ -13,13 +13,13 @@ import numpy as np
 from ..diagnostics.findings import evaluate_findings
 from ..diagnostics.schema import Finding, HardwareProbe, RuntimeFacts, Selection, Severity
 from ..diagnostics.selection import pick_compute_type, select_runtime
+from ..pipeline.batch import BatchLimit, WindowDecoder, _looks_like_oom
 from ..pipeline.cancel import JobCancelled
 from ..pipeline.merge import MergeOptions
 from ..pipeline.transcribe import (
     DEFAULT_GENERATION,
     PipelineOptions,
     SpeechDetector,
-    WindowDecoder,
     run_pipeline,
 )
 from ..pipeline.vad import VadInitError, VadOptions
@@ -49,23 +49,10 @@ class _Loaded:
     compute_type: str
 
 
-_OOM_MARKERS = (
-    "out of memory",
-    "cudaerrormemoryallocation",
-    "hiperroroutofmemory",
-    "kiogpucommandbuffercallbackerroroutofmemory",
-    "[metal] command buffer execution failed: insufficient memory",
-)
-
-
-def _looks_like_oom(text: str) -> bool:
-    lowered = text.lower()
-    return any(marker in lowered for marker in _OOM_MARKERS)
-
-
 class WorkerSession:
     def __init__(self, loaders: Loaders) -> None:
         self._loaders = loaders
+        self._batch_limit = BatchLimit()
         self._probe: HardwareProbe | None = None
         self._runtime: RuntimeFacts | None = None
         self._loaded: dict[tuple[str, str, str, int], _Loaded] = {}
@@ -245,9 +232,11 @@ class WorkerSession:
             merge=MergeOptions(**req.merge),
             generation={**DEFAULT_GENERATION, **req.generation},
             chunk_target_s=req.chunk_target_s,
+            decode_batch_size=req.decode_batch_size,
         )
         result = run_pipeline(
             model=loaded.model,
+            batch_limit=self._batch_limit,
             vad=vad,
             audio=audio,
             options=options,

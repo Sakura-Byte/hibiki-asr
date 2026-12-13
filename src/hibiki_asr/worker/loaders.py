@@ -9,7 +9,8 @@ import numpy as np
 from ..diagnostics.probe import probe_hardware
 from ..diagnostics.runtime import collect_runtime_facts
 from ..diagnostics.schema import HardwareProbe, RuntimeFacts
-from ..pipeline.transcribe import SpeechDetector, WindowDecoder
+from ..pipeline.batch import WindowDecoder
+from ..pipeline.transcribe import SpeechDetector
 from ..pipeline.types import WHISPER_SAMPLING_RATE
 from ..pipeline.vad import AsmrVad
 

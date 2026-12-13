@@ -216,13 +216,13 @@ def test_runtime_settings_file_precedence_over_toml_and_env(tmp_path: Path) -> N
     config = tmp_path / "hibiki-asr.toml"
     config.write_text(
         f'data_dir = "{data_dir.as_posix()}"\n'
-        'port = 9001\n'
+        "port = 9001\n"
         'device = "cpu"\n'
-        '[vad]\n'
-        'threshold = 0.3\n'
-        'speech_pad_ms = 50\n'
-        '[generation]\n'
-        'beam_size = 5\n',
+        "[vad]\n"
+        "threshold = 0.3\n"
+        "speech_pad_ms = 50\n"
+        "[generation]\n"
+        "beam_size = 5\n",
         encoding="utf-8",
     )
     runtime_settings_path(data_dir).parent.mkdir(parents=True, exist_ok=True)
@@ -279,3 +279,14 @@ def test_sync_runtime_setting_updates_only_existing_file_and_runtime_keys(tmp_pa
     validated = write_config_value(config, "hf_endpoint", "https://hf-mirror.com")
     assert sync_runtime_setting(data_dir, "hf_endpoint", validated) is False
     assert "hf_endpoint" not in json.loads(runtime_settings_path(data_dir).read_text(encoding="utf-8"))
+
+
+def test_decode_defaults_and_bounds():
+    assert Settings(device="mlx").max_parallel_jobs == 1
+    assert Settings(device="cuda").max_parallel_jobs == 4
+    assert Settings().decode_batch_size == "auto"
+    for size in (0, 33):
+        with pytest.raises(ValueError):
+            Settings(decode_batch_size=size)
+    with pytest.raises(ValueError):
+        Settings(generation={"temperature": [0.0, 0.7]})

@@ -40,3 +40,17 @@ class AudioChunk:
     @property
     def duration_s(self) -> float:
         return max(0.0, self.end - self.start)
+
+
+@dataclass
+class PipelineStats:
+    windows: int = 0
+    batches: int = 0
+    batch_size: int = 1
+    refills: int = 0
+    fallbacks: int = 0
+    dropped_padding: int = 0
+    dropped_no_speech: int = 0
+    dropped_rate: int = 0
+    trimmed: int = 0
+    isolated_low_confidence: int = 0

@@ -19,12 +19,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..models.manager import NotFound, ResolvedModel
+from ..pipeline.batch import _looks_like_oom
 from ..pipeline.types import Segment as PipelineSegment
 from ..pipeline.writers import to_vtt
 from ..settings import Settings
 from ..worker.process import WorkerFactory, WorkerHandle
 from ..worker.protocol import Progress, RunCancelled, RunFailed, RunRequest, RunResult
-from ..worker.session import _looks_like_oom, vad_settings_to_dict
+from ..worker.session import vad_settings_to_dict
 from .memory import free_vram_mb
 from .schema import (
     TERMINAL_STATES,
@@ -349,6 +350,7 @@ class JobManager:
             vad=vad_settings_to_dict(s.vad),
             merge=s.merge.model_dump(),
             generation=dict(s.generation),
+            decode_batch_size=4 if s.decode_batch_size == "auto" else s.decode_batch_size,
             chunk_target_s=s.chunk_target_s,
             vad_threads=s.vad.threads,
             cpu_threads=s.cpu_threads,

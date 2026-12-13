@@ -26,6 +26,7 @@ class RunRequest:
     chunk_target_s: float
     vad_threads: int
     cpu_threads: int
+    decode_batch_size: int = 4
     variant: str | None = None
 
 

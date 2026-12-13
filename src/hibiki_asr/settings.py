@@ -13,7 +13,7 @@ import tempfile
 from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -84,7 +84,16 @@ class RuntimeSettings(BaseModel):
     allow_cpu_fallback: bool = True
 
     adaptive_parallel: bool = True
-    max_parallel_jobs: int = Field(4, ge=1, le=32)
+    max_parallel_jobs: int = Field(
+        default_factory=lambda data: (
+            1
+            if data.get("device") == "mlx" or (data.get("device") == "auto" and sys.platform == "darwin")
+            else 4
+        ),
+        ge=1,
+        le=32,
+    )
+    decode_batch_size: Literal["auto"] | Annotated[int, Field(ge=1, le=32)] = "auto"
     parallel_vram_per_job_mb: int = Field(
         4096, ge=1, description="Conservative VRAM budget per worker, including model and inference."
     )
@@ -106,8 +115,30 @@ class RuntimeSettings(BaseModel):
     merge: MergeSettings = Field(default_factory=MergeSettings)
     generation: dict[str, Any] = Field(
         default_factory=dict,
-        description="Extra faster-whisper transcribe() arguments, merged over the defaults.",
+        description="Window decoding options, merged over the defaults.",
     )
+
+    @field_validator("generation")
+    @classmethod
+    def _generation(cls, values: dict[str, Any]) -> dict[str, Any]:
+        unknown = values.keys() - {
+            "temperature",
+            "beam_size",
+            "repetition_penalty",
+            "initial_prompt",
+            "max_new_tokens",
+        }
+        if unknown:
+            raise ValueError(f"unknown generation settings: {sorted(unknown)}")
+        for key in ("beam_size", "max_new_tokens"):
+            if key in values and (type(values[key]) is not int or values[key] < 1):
+                raise ValueError(f"{key} must be a positive integer")
+        if "temperature" in values:
+            temps = values["temperature"]
+            temps = temps if isinstance(temps, list) else [temps]
+            if not temps or any(not isinstance(t, (int, float)) or not 0 <= t <= 0.2 for t in temps):
+                raise ValueError("temperature must contain values between 0 and 0.2")
+        return values
 
     @field_validator("device", mode="before")
     @classmethod
@@ -238,9 +269,7 @@ def _write_runtime_settings_json(data_dir: Path, payload: Mapping[str, Any]) -> 
 
 def save_runtime_settings(data_dir: Path, settings: RuntimeSettings) -> Path:
     """Persist only ``RuntimeSettings`` fields atomically to ``<data_dir>/runtime-settings.json``."""
-    runtime = RuntimeSettings.model_validate(
-        settings.model_dump(include=set(RuntimeSettings.model_fields))
-    )
+    runtime = RuntimeSettings.model_validate(settings.model_dump(include=set(RuntimeSettings.model_fields)))
     return _write_runtime_settings_json(data_dir, runtime.model_dump(mode="json"))
 
 
