@@ -5,9 +5,10 @@
     "summary": "Local Whisper speech recognition with a cancellable job API.",
     "description": "Submit audio, poll the job, cancel it if needed. Models are installed and versioned through the `/v1/models` endpoints; `/v1/diagnostics` explains which device is used and why.",
     "version": "0.1.0",
-    "x-api-version": 1,
+    "x-api-version": 2,
     "x-capabilities": [
       "jobs",
+      "pipeline-stats",
       "job-cancel",
       "job-upload",
       "diagnostics",
@@ -2908,6 +2909,62 @@
         ],
         "title": "ModelVersionInfo"
       },
+      "PipelineStats": {
+        "properties": {
+          "windows": {
+            "type": "integer",
+            "title": "Windows",
+            "default": 0
+          },
+          "batches": {
+            "type": "integer",
+            "title": "Batches",
+            "default": 0
+          },
+          "batch_size": {
+            "type": "integer",
+            "title": "Batch Size",
+            "default": 1
+          },
+          "refills": {
+            "type": "integer",
+            "title": "Refills",
+            "default": 0
+          },
+          "fallbacks": {
+            "type": "integer",
+            "title": "Fallbacks",
+            "default": 0
+          },
+          "dropped_padding": {
+            "type": "integer",
+            "title": "Dropped Padding",
+            "default": 0
+          },
+          "dropped_no_speech": {
+            "type": "integer",
+            "title": "Dropped No Speech",
+            "default": 0
+          },
+          "dropped_rate": {
+            "type": "integer",
+            "title": "Dropped Rate",
+            "default": 0
+          },
+          "trimmed": {
+            "type": "integer",
+            "title": "Trimmed",
+            "default": 0
+          },
+          "isolated_low_confidence": {
+            "type": "integer",
+            "title": "Isolated Low Confidence",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "PipelineStats"
+      },
       "ProbeSourcesRequest": {
         "properties": {
           "endpoints": {
@@ -3122,6 +3179,9 @@
       },
       "RuntimeInfo": {
         "properties": {
+          "pipeline": {
+            "$ref": "#/components/schemas/PipelineStats"
+          },
           "device": {
             "type": "string",
             "enum": [
@@ -3159,6 +3219,7 @@
         },
         "type": "object",
         "required": [
+          "pipeline",
           "device",
           "compute_type",
           "vad_device",

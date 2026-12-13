@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ..diagnostics.schema import Finding
+from ..pipeline.types import PipelineStats
 
 
 class JobState(str, Enum):
@@ -45,6 +46,7 @@ class Segment(BaseModel):
 
 
 class RuntimeInfo(BaseModel):
+    pipeline: PipelineStats
     device: Literal["cuda", "mlx", "cpu"] = Field(
         description="What actually ran the model ('cuda' also means ROCm/HIP, 'mlx' is the Apple GPU)."
     )

@@ -258,7 +258,25 @@ environment variables (`HIBIKI_ASR_VAD__THRESHOLD=0.4` for nested values), overr
 | `download_threads` | `4` | parallel connections per large file |
 | `hf_endpoint`, `hf_mirrors` | huggingface.co, hf-mirror.com | download sources, tried in order |
 | `data_dir`, `models_dir` | per OS | where models live |
-| `vad.*`, `merge.*`, `chunk_target_s`, `generation.*` | upstream defaults | tuning |
+| `max_parallel_jobs` | 1 on MLX, 4 otherwise | upper bound for simultaneous jobs |
+| `decode_batch_size` | `auto` (4) | 1–32 speech windows per decode. Memory errors halve this limit for the worker. |
+| `verify.enabled` | true | require acoustic support and clip silence before merging |
+| `verify.min_speech_ms`, `verify.min_speech_ratio` | 200, 0.15 | both minima must be met at the VAD threshold |
+| `verify.max_chars_per_speech_s` | 15 | maximum characters per second of supported speech |
+| `vad.*`, `merge.*`, `chunk_target_s` | see /v1/settings | tuning |
+| `generation.*` | temperature [0, 0.2], repetition_penalty 1.1, beam_size 1 | also accepts initial_prompt and max_new_tokens (1–224) |
+
+API v2 advertises `pipeline-stats`. Each job reports window, retry, trim and rejection counts in
+`result.runtime.pipeline`. Use a warmed ChickenRice model to compare batch sizes and inspect per-line changes.
+Keep audio and reports outside the checkout. The baseline directory can contain a previous run or dec1 JSON.
+
+```bash
+python scripts/bench_pipeline.py --device mlx --models ~/hibiki/asr-data/models --batch 4 \
+  --output ~/hibiki-bench/new --baseline ~/hibiki-bench/results ~/hibiki-bench/audio/*
+```
+
+For CUDA, use `--device cuda`. The peak estimate samples the change in device memory on GPU 0.
+Run on an otherwise idle GPU. MLX reports the allocator peak.
 
 Runtime defaults can also be read and changed through the authenticated API, in native and Docker deployments:
 
@@ -272,9 +290,9 @@ curl -X PATCH -H "Authorization: Bearer $HIBIKI_ASR_TOKEN" -H 'Content-Type: app
   http://127.0.0.1:8001/v1/settings
 ```
 
-Only supplied fields change. `vad` and `merge` fields are merged; `generation` replaces the whole map (`{}` resets
+Only supplied fields change. `vad`, `verify` and `merge` fields are merged. `generation` replaces the whole map (`{}` resets
 it to engine defaults). Changes apply to future submissions; running and queued jobs keep their original settings.
-They last until the service restarts; use the config file or environment for persistent defaults. Host, port, tokens,
+The service saves them to `runtime-settings.json` in the data directory. Host, port, tokens,
 paths and package installation are not writable through this endpoint. With `allow_cpu_fallback=false`, an expected
 but unavailable GPU or a GPU load failure fails the job instead of running it on the CPU. An explicitly selected
 CPU, or `auto` on a machine with no expected GPU, still runs on the CPU.

@@ -518,6 +518,7 @@ class JobManager:
             speech_ms=round(r.speech_s * 1000),
             model=ModelUsed(id=model_id, version=version),
             runtime=RuntimeInfo(
+                pipeline=r.pipeline,
                 device=r.device,
                 compute_type=r.compute_type,
                 vad_device=r.vad_device,

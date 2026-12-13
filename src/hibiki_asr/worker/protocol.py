@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..diagnostics.schema import Finding
+from ..pipeline.types import PipelineStats
 from ..settings import VerifySettings
 
 
@@ -57,6 +58,7 @@ class RunResult:
     vad_device: str
     degraded: bool
     model_ref: str
+    pipeline: PipelineStats = field(default_factory=PipelineStats)
     findings: list[Finding] = field(default_factory=list)
 
 

@@ -367,3 +367,4 @@ def test_oom_halves_batch_size_for_the_lifetime_of_worker():
         result, _ = run(session)
         assert isinstance(result, RunResult)
     assert calls == [4, 2] + [1] * 8
+    assert result.pipeline.batch_size == 1 and result.pipeline.windows == 4

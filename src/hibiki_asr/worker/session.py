@@ -245,6 +245,7 @@ class WorkerSession:
             on_progress=lambda stage, fraction, message: emit(Progress(stage, 0.1 + 0.9 * fraction, message)),
         )
 
+        logger.info("job %s pipeline %s", req.job_id,result.pipeline)
         findings = self._findings(probe, runtime, final, req, dynamic)
         if not result.segments:
             findings.append(
@@ -258,6 +259,7 @@ class WorkerSession:
         return RunResult(
             segments=[(s.start_ms, s.end_ms, s.text) for s in result.segments],
             duration_s=result.duration_s,
+            pipeline=result.pipeline,
             speech_s=result.speech_s,
             device=final.device,
             compute_type=final.compute_type,

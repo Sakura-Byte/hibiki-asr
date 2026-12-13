@@ -388,3 +388,50 @@ def test_mlx_rejects_unsupported_compute_type(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="not available on MLX"):
         MlxWhisper(tmp_path, "int8")
+
+
+def test_backends_split_the_same_generated_tokens(monkeypatch):
+    from types import SimpleNamespace
+
+    pytest.importorskip("mlx_whisper")
+    from hibiki_asr.pipeline.batch import DecodeOptions
+    from hibiki_asr.pipeline.segments import RawSegment
+    from hibiki_asr.worker import ct2_backend, mlx_backend
+
+    tokens = [100, 1, 150, 150, 2, 200, 200, 3]
+    tokenizer = SimpleNamespace(timestamp_begin=100, decode=lambda ids: "".join(map(str, ids)))
+    monkeypatch.setattr(mlx_backend, "get_tokenizer", lambda *a, **kw: tokenizer)
+    monkeypatch.setattr(ct2_backend, "Tokenizer", lambda *a, **kw: tokenizer)
+    monkeypatch.setattr(ct2_backend, "get_suppressed_tokens", lambda *a: [])
+    result = SimpleNamespace(
+        tokens=tokens,
+        sequences_ids=[tokens],
+        scores=[-0.25],
+        avg_logprob=-0.2,
+        compression_ratio=1.0,
+        no_speech_prob=0,
+        temperature=0,
+    )
+    mlx = mlx_backend.MlxWhisper.__new__(mlx_backend.MlxWhisper)
+    mlx._model = SimpleNamespace(is_multilingual=True, num_languages=99, dims=SimpleNamespace(n_text_ctx=448))
+    mlx._fp16 = True
+    monkeypatch.setattr(mlx, "_mel", lambda a: mlx_backend.mx.array(a))
+    monkeypatch.setattr(mlx_backend.decoding, "decode", lambda *a: [result, result])
+    ct = ct2_backend.Ct2Whisper.__new__(ct2_backend.Ct2Whisper)
+    ct._model = SimpleNamespace(
+        hf_tokenizer=None,
+        time_precision=0.02,
+        max_length=448,
+        model=SimpleNamespace(is_multilingual=True, generate=lambda *a, **kw: [result, result]),
+        get_prompt=lambda *a, **kw: [1, 2, 3],
+        feature_extractor=lambda a: np.zeros((80, 2)),
+        encode=lambda x: x,
+    )
+    windows = [np.zeros(16000, dtype=np.float32)] * 2
+    params = DecodeOptions("ja", "translate", max_new_tokens=len(tokens))
+    for backend in [ct, mlx]:
+        output = backend.decode_windows(windows, params)
+        assert len(output) == 2
+        for item in output:
+            assert item.segments == [RawSegment(0, 1, "1"), RawSegment(1, 2, "2")]
+            assert item.exhausted

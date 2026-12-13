@@ -210,6 +210,8 @@ def test_runtime_settings_are_validated_merged_and_seen_by_doctor(api) -> None:
             "device": "cpu",
             "allow_cpu_fallback": False,
             "vad": {"threshold": 0.4},
+            "verify": {"min_speech_ms": 180},
+            "decode_batch_size": 8,
             "generation": {"temperature": 0},
         },
     )
@@ -218,6 +220,8 @@ def test_runtime_settings_are_validated_merged_and_seen_by_doctor(api) -> None:
     assert body["device"] == "cpu" and body["allow_cpu_fallback"] is False
     assert body["vad"]["threshold"] == 0.4 and body["vad"]["threads"] == 3
     assert body["generation"] == {"temperature": 0}
+    assert body["decode_batch_size"] == 8
+    assert body["verify"]["min_speech_ms"] == 180 and body["verify"]["enabled"]
     assert a.get("/v1/settings").json() == body
     assert "token" not in body and "hf_token" not in body and "host" not in body
     after = a.get("/v1/diagnostics").json()

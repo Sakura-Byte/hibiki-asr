@@ -39,6 +39,7 @@ from .schema import ErrorResponse, Health, RestartResponse, VersionInfo
 
 CAPABILITIES = [
     "jobs",
+    "pipeline-stats",
     "job-cancel",
     "job-upload",
     "diagnostics",

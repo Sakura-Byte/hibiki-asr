@@ -143,6 +143,13 @@ class RuntimeSettings(BaseModel):
         for key in ("beam_size", "max_new_tokens"):
             if key in values and (type(values[key]) is not int or values[key] < 1):
                 raise ValueError(f"{key} must be a positive integer")
+        if values.get("max_new_tokens", 224) > 224:
+            raise ValueError("max_new_tokens must be at most 224")
+        penalty = values.get("repetition_penalty", 1.1)
+        if not isinstance(penalty, (int, float)) or not 0 < penalty < float("inf"):
+            raise ValueError("repetition_penalty must be positive and finite")
+        if values.get("initial_prompt") is not None and not isinstance(values["initial_prompt"], str):
+            raise ValueError("initial_prompt must be text")
         if "temperature" in values:
             temps = values["temperature"]
             temps = temps if isinstance(temps, list) else [temps]

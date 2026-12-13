@@ -113,6 +113,7 @@ def run_pipeline(
     check: CancelCheck = never_cancelled,
     on_progress: ProgressFn = _noop_progress,
     batch_limit: BatchLimit | None = None,
+    on_window: Callable[[Window, WindowDecode, list[Segment]], None] | None = None,
 ) -> PipelineResult:
     """Transcribe ``audio`` (float32 mono, 16 kHz) into cleaned-up segments.
 
@@ -172,10 +173,13 @@ def run_pipeline(
                     stats.dropped_no_speech += len(decoded.segments)
                     continue
                 produced, tail = restore(win, decoded, check, stats)
+                before = len(segments)
                 for segment in produced:
                     verified = evidence.verify(segment)
                     if verified is not None:
                         segments.append(verified)
+                if on_window:
+                    on_window(win, decoded, segments[before:])
                 if tail is not None:
                     stats.refills += 1
                     pending.append(tail)

@@ -194,6 +194,7 @@ def test_a_job_runs_and_reports_its_result(harness) -> None:
     assert status.queue_position is None and status.error is None
     first = status.result.segments[0]
     assert (first.start_ms, first.end_ms, first.text) == (0, 1500, "こんにちは")
+    assert status.result.runtime.pipeline.batch_size == 1
     assert status.result.vtt.startswith("WEBVTT\n\n") and "00:00:00.000 --> 00:00:01.500" in status.result.vtt
     assert (status.result.duration_ms, status.result.speech_ms) == (12_500, 2_500)
     assert (status.result.model.id, status.result.model.version) == ("tiny", "v1")
