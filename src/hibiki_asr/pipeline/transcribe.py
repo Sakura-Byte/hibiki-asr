@@ -19,7 +19,6 @@ from .cancel import CancelCheck, never_cancelled
 from .chunking import create_contiguous_chunks, speech_spans_from_vad
 from .merge import MergeOptions, enforce_timeline, merge_segments
 from .segments import WindowDecode
-from .speech_map import SpeechTimeMap, concat_speech
 from .types import MAX_CHUNK_DURATION_S, WHISPER_SAMPLING_RATE, PipelineStats, Segment
 from .vad import VadOptions, speech_ranges
 from .verify import SpeechEvidence
@@ -53,25 +52,35 @@ class SpeechDetector(Protocol):
 @dataclass(frozen=True)
 class Window:
     audio: np.ndarray
-    mapping: SpeechTimeMap
     origin: int
-    offset: int = 0
+    speech_samples: int
     refills: int = 0
 
     @property
     def length(self) -> float:
         return len(self.audio) / WHISPER_SAMPLING_RATE
 
-    def original_ms(self, seconds: float, *, is_end: bool = False) -> int:
+    def original_ms(self, seconds: float) -> int:
+        if not 0 <= seconds <= self.length:
+            raise ValueError("timestamp outside audio window")
         sr = WHISPER_SAMPLING_RATE
-        local = (self.offset + round(seconds * sr)) / sr
-        return _ms(self.origin / sr + self.mapping.original_time(local, is_end=is_end))
+        return _ms((self.origin + round(seconds * sr)) / sr)
 
-    def remainder(self, end: float) -> Window | None:
-        cut = round(end * WHISPER_SAMPLING_RATE)
-        if self.refills >= 2 or cut <= 0 or len(self.audio) - cut <= WHISPER_SAMPLING_RATE:
+    def remainder(self, end: float, evidence: SpeechEvidence) -> Window | None:
+        sr = WHISPER_SAMPLING_RATE
+        cut = round(end * sr)
+        if self.refills >= 2 or cut <= 0 or len(self.audio) - cut <= sr:
             return None
-        return Window(self.audio[cut:], self.mapping, self.origin, self.offset + cut, self.refills + 1)
+        first = self.origin + cut
+        last = self.origin + len(self.audio)
+        support = evidence.support_ms(self.original_ms(end), self.original_ms(self.length))
+        if support <= 1000:
+            return None
+        spans = speech_ranges(evidence.probs, evidence.vad, first, last)
+        if not spans:
+            return None
+        start = cut + spans[0]["start"]
+        return Window(self.audio[start:], self.origin + start, round(support * sr / 1000), self.refills + 1)
 
 
 @dataclass(frozen=True)
@@ -149,16 +158,35 @@ def run_pipeline(
     )
     logger.info("planned %d chunk(s) for %.1fs of audio (%.1fs speech)", len(chunks), duration, speech_s)
 
-    segments: list[Segment] = []
-    pending: list[Window] = []
+    windows: list[Window] = []
+    for chunk in chunks:
+        check()
+        start = round(chunk.start * sr)
+        end = min(len(audio), round(chunk.end * sr))
+        if end <= start:
+            continue
+        inner = speech_ranges(probs, options.vad, start, end)
+        if not inner:
+            continue
+        # Keep the actual samples between utterances. Each long pause is a
+        # hard boundary, including when a single VAD span straddles the gap.
+        left, right = start + inner[0]["start"], start + inner[-1]["end"]
+        for a, b, speech in evidence.groups(left, right):
+            windows.append(Window(audio[a:b], a, speech))
 
-    def flush(done: int) -> None:
+    stats.windows = len(windows)
+    # Autoregressive batches run until the longest output finishes. Group
+    # similar speech loads together, then restore chronological order at merge.
+    windows.sort(key=lambda win: win.speech_samples, reverse=True)
+    segments: list[Segment] = []
+    done = 0
+    while done < len(windows):
+        pending = windows[done : done + stats.batch_size]
+        done += len(pending)
         while pending:
-            batch = pending[: stats.batch_size]
-            del pending[: len(batch)]
             results = decode_batch(
                 model,
-                [win.audio for win in batch],
+                [win.audio for win in pending],
                 options.language,
                 options.task,
                 options.generation,
@@ -166,62 +194,49 @@ def run_pipeline(
                 stats,
                 check,
             )
-            for win, decoded in zip(batch, results, strict=True):
+            tails = []
+            for win, decoded in zip(pending, results, strict=True):
                 if evidence.reject_window(
-                    win.original_ms(0), win.original_ms(win.length, is_end=True), decoded.no_speech_prob
+                    win.original_ms(0), win.original_ms(win.length), decoded.no_speech_prob
                 ):
                     stats.dropped_no_speech += len(decoded.segments)
                     continue
-                produced, tail = restore(win, decoded, check, stats)
-                before = len(segments)
-                for segment in produced:
-                    verified = evidence.verify(segment)
-                    if verified is not None:
-                        segments.append(verified)
+                produced, tail = restore(win, decoded, check, evidence)
+                accepted = [
+                    verified for segment in produced if (verified := evidence.verify(segment)) is not None
+                ]
+                segments.extend(accepted)
                 if on_window:
-                    on_window(win, decoded, segments[before:])
+                    on_window(win, decoded, accepted)
                 if tail is not None:
                     stats.refills += 1
-                    pending.append(tail)
-        fraction = _VAD_SHARE + (1 - _VAD_SHARE) * done / len(chunks)
-        on_progress("transcribing", fraction, f"transcribed chunk {done}/{len(chunks)}")
+                    tails.append(tail)
+            pending = tails
+        fraction = _VAD_SHARE + (1 - _VAD_SHARE) * done / len(windows)
+        on_progress("transcribing", fraction, f"transcribed chunk {done}/{len(windows)}")
 
-    for chunk in chunks:
-        check()
-        start = max(0, min(len(audio), round(chunk.start * sr)))
-        end = max(start, min(len(audio), round(chunk.end * sr)))
-        if end <= start:
-            continue
-
-        inner = speech_ranges(probs, options.vad, start, end)
-        if inner:
-            stats.windows += 1
-            pending.append(Window(concat_speech(audio[start:end], inner), SpeechTimeMap(inner, sr), start))
-        if len(pending) >= stats.batch_size or chunk.index + 1 == len(chunks):
-            flush(chunk.index + 1)
-
-    merged = merge_segments(segments, options.merge)
+    merged = merge_segments(segments, options.merge, can_join=evidence.can_join)
     final = enforce_timeline(merged, options.merge.max_duration_ms if options.merge.enabled else None)
-    return PipelineResult(final, duration, speech_s, len(chunks), stats)
+    return PipelineResult(final, duration, speech_s, len(windows), stats)
 
 
 def restore(
-    window: Window, decoded: WindowDecode, check: CancelCheck, stats: PipelineStats
+    window: Window, decoded: WindowDecode, check: CancelCheck, evidence: SpeechEvidence
 ) -> tuple[list[Segment], Window | None]:
     produced = []
     last = 0.0
     for raw in decoded.segments:
         check()
         if raw.start >= window.length - 0.05:
-            stats.dropped_padding += 1
+            evidence.stats.dropped_padding += 1
             continue
         end = min(raw.end, window.length)
         if not 0 <= raw.start < end:
             continue
         last = max(last, end)
         start_ms = window.original_ms(raw.start)
-        end_ms = window.original_ms(end, is_end=True)
+        end_ms = window.original_ms(end)
         text = raw.text.strip()
         if text and end_ms > start_ms:
             produced.append(Segment(start_ms, end_ms, text))
-    return produced, window.remainder(last) if decoded.exhausted else None
+    return produced, window.remainder(last, evidence) if decoded.exhausted else None

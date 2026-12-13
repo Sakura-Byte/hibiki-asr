@@ -107,8 +107,9 @@ def measure(model, vad, opts, limit, audio):
         windows.append(
             dict(
                 start_ms=window.original_ms(0),
-                limit_ms=window.original_ms(window.length, is_end=True),
-                speech_s=window.length,
+                limit_ms=window.original_ms(window.length),
+                window_s=window.length,
+                speech_s=window.speech_samples / 16000,
                 raw=asdict(decoded),
                 accepted=[asdict(s) for s in accepted],
             )
@@ -130,6 +131,7 @@ def measure(model, vad, opts, limit, audio):
         on_window=record,
         on_progress=progress,
     )
+    windows.sort(key=lambda win: win["start_ms"])
     row = dict(
         seconds=time.perf_counter() - start,
         **times,

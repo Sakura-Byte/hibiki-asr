@@ -11,7 +11,6 @@ from hibiki_asr.pipeline.cancel import JobCancelled
 from hibiki_asr.pipeline.chunking import create_contiguous_chunks, speech_spans_from_vad
 from hibiki_asr.pipeline.merge import MergeOptions, enforce_timeline, merge_segments
 from hibiki_asr.pipeline.segments import RawSegment, WindowDecode
-from hibiki_asr.pipeline.speech_map import SpeechTimeMap, concat_speech
 from hibiki_asr.pipeline.transcribe import PipelineOptions, run_pipeline
 from hibiki_asr.pipeline.types import Segment, SpeechSpan
 from hibiki_asr.pipeline.vad import VadOptions, speech_chunks_from_probs
@@ -124,25 +123,6 @@ def test_lrc_omits_redundant_end_marker() -> None:
 def test_render_rejects_unknown_format() -> None:
     with pytest.raises(ValueError):
         render(SEGS, "ass")
-
-
-# --- speech map -------------------------------------------------------------------------------
-
-
-def test_speech_time_map_restores_original_times() -> None:
-    # Speech at 1-2 s and 5-6 s of the original audio; the concatenated audio is 2 s long.
-    chunks = [{"start": 1 * SR, "end": 2 * SR}, {"start": 5 * SR, "end": 6 * SR}]
-    mapping = SpeechTimeMap(chunks, SR)
-    assert mapping.original_time(0.25) == pytest.approx(1.25)
-    assert mapping.original_time(1.25) == pytest.approx(5.25)
-    assert mapping.original_time(1.0, is_end=True) == pytest.approx(2.0)  # end of first chunk stays in it
-    assert mapping.original_time(2.0, is_end=True) == pytest.approx(6.0)
-
-
-def test_concat_speech() -> None:
-    audio = np.arange(10, dtype=np.float32)
-    assert concat_speech(audio, [{"start": 1, "end": 3}, {"start": 7, "end": 9}]).tolist() == [1, 2, 7, 8]
-    assert concat_speech(audio, []).size == 0
 
 
 # --- VAD hysteresis ---------------------------------------------------------------------------
@@ -271,12 +251,6 @@ def test_pipeline_rejects_bad_chunk_target() -> None:
         )
 
 
-def test_time_map_rejects_padding() -> None:
-    mapping = SpeechTimeMap([{"start": SR, "end": 2 * SR}], SR)
-    with pytest.raises(ValueError):
-        mapping.original_time(1.01, is_end=True)
-
-
 @pytest.mark.parametrize(
     ("tokens", "expected", "exhausted"),
     [
@@ -373,3 +347,47 @@ def test_batch_and_sequential_agree_and_only_retry_low_scores():
     assert calls == [(0, [0, 1, 2, 3]), (0.2, [1, 2])]
     assert batched.pipeline.fallbacks == 2 and batched.pipeline.batches == 2
     assert batched.segments == run(1)[0].segments
+
+
+def test_decode_keeps_pauses_in_place_and_uses_absolute_times():
+    class Decoder:
+        def decode_windows(self, windows, options):
+            assert len(windows) == 1
+            np.testing.assert_array_equal(windows[0], audio[SR : 6 * SR])
+            return [WindowDecode([RawSegment(0, 2, "first"), RawSegment(3, 5, "second")], 0, 0, 1, 0, False)]
+
+    audio = np.arange(8 * SR, dtype=np.float32)
+    result = run_pipeline(
+        model=Decoder(),
+        vad=FakeVad([(1, 3), (4, 6)]),
+        audio=audio,
+        options=PipelineOptions("ja", "translate", vad=VadOptions(speech_pad_ms=0)),
+    )
+    assert result.speech_s == 4
+    assert result.segments == [Segment(1000, 3000, "first"), Segment(4000, 6000, "second")]
+
+
+def test_long_pause_separates_even_repeated_lines_with_large_merge_gap():
+    model = FakeModel()
+    result = run_pipeline(
+        model=model,
+        vad=FakeVad([(1, 3), (9, 12)]),
+        audio=np.zeros(14 * SR),
+        options=PipelineOptions("ja", "translate", merge=MergeOptions(max_gap_ms=15000)),
+    )
+    assert sorted(c["samples"] for c in model.calls) == [round(2.4 * SR), round(3.4 * SR)]
+    assert result.segments == [Segment(800, 3200, "hello"), Segment(8800, 12200, "hello")]
+
+
+def test_exhaustion_cannot_refill_from_silence():
+    class Decoder:
+        def decode_windows(self, windows, options):
+            return [WindowDecode([RawSegment(0, 2, "first")], 0, 0, 1, 0, True) for _ in windows]
+
+    result = run_pipeline(
+        model=Decoder(),
+        vad=FakeVad([(0, 2), (3, 3.5)]),
+        audio=np.zeros(4 * SR),
+        options=PipelineOptions("ja", "translate", vad=VadOptions(speech_pad_ms=0)),
+    )
+    assert result.pipeline.refills == 0

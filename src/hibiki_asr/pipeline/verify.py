@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import numpy as np
 
 from ..settings import VerifySettings
 from .types import PipelineStats, Segment
-from .vad import FRAME_MS, VadOptions
+from .vad import FRAME_MS, FRAME_SAMPLES, VadOptions
 
 logger = logging.getLogger(__name__)
+
+
+# A translation cannot reliably be split by character count after decoding.
+# Split the source instead, before Whisper sees unrelated phrases in one cue.
+PAUSE_MS = 2000
 
 
 @dataclass
@@ -20,6 +26,32 @@ class SpeechEvidence:
     vad: VadOptions
     options: VerifySettings
     stats: PipelineStats
+
+    def groups(self, start: int, end: int) -> Iterator[tuple[int, int, int]]:
+        """Yield original sample ranges, with padding, and the active sample count."""
+        base = start // FRAME_SAMPLES
+        frames = np.flatnonzero(self.probs[base : -(-end // FRAME_SAMPLES)] >= self.vad.threshold) + base
+        if not len(frames):
+            return
+        splits = np.flatnonzero((np.diff(frames) - 1) * FRAME_MS >= PAUSE_MS) + 1
+        pad = min(self.vad.speech_pad_ms, PAUSE_MS // 2) * FRAME_SAMPLES // FRAME_MS
+        for group in np.split(frames, splits):
+            if self.options.enabled and len(group) * FRAME_MS < self.options.min_speech_ms:
+                continue
+            left = max(start, int(group[0]) * FRAME_SAMPLES - pad)
+            right = min(end, (int(group[-1]) + 1) * FRAME_SAMPLES + pad)
+            yield left, right, len(group) * FRAME_SAMPLES
+
+    def support_ms(self, start: int, end: int) -> int:
+        return self._support(start, end)[0]
+
+    def can_join(self, previous: Segment, current: Segment) -> bool:
+        """A merge must never undo a split across a sustained pause."""
+        if current.end_ms - previous.start_ms < PAUSE_MS:
+            return True
+        i, j = previous.start_ms // FRAME_MS, -(-current.end_ms // FRAME_MS)
+        frames = np.flatnonzero(self.probs[i:j] >= self.vad.threshold)
+        return not np.any((np.diff(frames) - 1) * FRAME_MS >= PAUSE_MS)
 
     def _support(self, start: int, end: int) -> tuple[int, int, int]:
         base = start // FRAME_MS

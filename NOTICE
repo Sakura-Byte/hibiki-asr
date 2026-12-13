@@ -41,8 +41,7 @@ SOFTWARE.
 faster-whisper
 https://github.com/SYSTRAN/faster-whisper
 
-The speech timestamp restoration in src/hibiki_asr/pipeline/speech_map.py follows
-the algorithm of faster-whisper's SpeechTimestampsMap.
+The CTranslate2 backend uses faster-whisper for audio features, prompts and tokenization.
 
 MIT License
 

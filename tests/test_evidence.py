@@ -55,3 +55,43 @@ def test_verification_rejects_effects_and_counts_quiet_isolated_speech():
     assert evidence.reject_window(0, 8000, 0.8)
     assert not evidence.reject_window(3000, 5000, 0.8)
     assert not evidence.reject_window(0, 8000, 0.6)
+
+
+def test_groups_split_long_pauses_and_skip_tiny_blips():
+    probs = np.zeros(400)
+    probs[10:25] = 0.8  # 200-500 ms (300 ms)
+    probs[150:155] = 0.8  # 3000-3100 ms (100 ms blip, >2s gap)
+    probs[300:320] = 0.8  # 6000-6400 ms (400 ms, >2s gap)
+
+    ev_enabled = SpeechEvidence(
+        probs, VadOptions(speech_pad_ms=100), VerifySettings(enabled=True, min_speech_ms=200), PipelineStats()
+    )
+    groups_enabled = list(ev_enabled.groups(1600, 8 * 16000))
+    assert groups_enabled == [
+        (1600, 500 * 16 + 100 * 16, 15 * 320),
+        (6000 * 16 - 100 * 16, 6400 * 16 + 100 * 16, 20 * 320),
+    ]
+
+    ev_disabled = SpeechEvidence(
+        probs,
+        VadOptions(speech_pad_ms=100),
+        VerifySettings(enabled=False, min_speech_ms=200),
+        PipelineStats(),
+    )
+    groups_disabled = list(ev_disabled.groups(1600, 8 * 16000))
+    assert len(groups_disabled) == 3
+    assert groups_disabled[1] == (3000 * 16 - 100 * 16, 3100 * 16 + 100 * 16, 5 * 320)
+
+
+def test_can_join_blocks_merges_across_sustained_pauses():
+    probs = np.zeros(300)
+    probs[10:50] = 0.8  # 200-1000 ms
+    probs[200:250] = 0.8  # 4000-5000 ms (3000 ms gap >= PAUSE_MS)
+    evidence = SpeechEvidence(probs, VadOptions(), VerifySettings(), PipelineStats())
+    assert not evidence.can_join(Segment(200, 1000, "a"), Segment(4000, 5000, "b"))
+
+    probs_short_gap = np.zeros(300)
+    probs_short_gap[10:50] = 0.8  # 200-1000 ms
+    probs_short_gap[100:150] = 0.8  # 2000-3000 ms (1000 ms gap < PAUSE_MS)
+    evidence_short = SpeechEvidence(probs_short_gap, VadOptions(), VerifySettings(), PipelineStats())
+    assert evidence_short.can_join(Segment(200, 1000, "a"), Segment(2000, 3000, "b"))

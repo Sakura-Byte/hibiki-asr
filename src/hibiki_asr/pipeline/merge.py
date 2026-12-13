@@ -5,6 +5,7 @@ Ported from Faster-Whisper-TransWithAI-ChickenRice (MIT), see NOTICE.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .types import Segment
@@ -24,7 +25,12 @@ def _normalize(text: str) -> str:
     return " ".join(text.strip().split())
 
 
-def merge_segments(segments: list[Segment], options: MergeOptions | None = None) -> list[Segment]:
+def merge_segments(
+    segments: list[Segment],
+    options: MergeOptions | None = None,
+    *,
+    can_join: Callable[[Segment, Segment], bool] | None = None,
+) -> list[Segment]:
     """Fold a segment into its predecessor when one repeats or extends the other."""
     options = options or MergeOptions()
 
@@ -43,6 +49,10 @@ def merge_segments(segments: list[Segment], options: MergeOptions | None = None)
             merged.append(seg)
             continue
         if seg.end_ms - last.start_ms > options.max_duration_ms:
+            merged.append(seg)
+            continue
+
+        if can_join is not None and not can_join(last, seg):
             merged.append(seg)
             continue
 
