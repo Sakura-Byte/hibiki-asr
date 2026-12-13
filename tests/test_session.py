@@ -22,11 +22,11 @@ class FakeVad:
         self.device = device
         self.speech = speech
 
-    def speech_chunks(self, audio, options, *, check=lambda: None, on_window=None):
+    def frame_probs(self, audio, *, check=lambda: None, on_window=None):
         check()
         if on_window:
             on_window(1, 1)
-        return [{"start": 0, "end": len(audio)}] if self.speech and len(audio) else []
+        return np.full(-(-len(audio) // 320), float(self.speech))
 
 
 class FakeModel:

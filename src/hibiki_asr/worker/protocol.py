@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..diagnostics.schema import Finding
+from ..settings import VerifySettings
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ class RunRequest:
     chunk_target_s: float
     vad_threads: int
     cpu_threads: int
+    verify: VerifySettings = field(default_factory=VerifySettings)
     decode_batch_size: int = 4
     variant: str | None = None
 

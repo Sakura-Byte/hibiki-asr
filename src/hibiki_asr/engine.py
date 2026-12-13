@@ -89,7 +89,7 @@ class Engine:
         with self._lock:
             values = self.settings.model_dump()
             updates = patch.model_dump(exclude_unset=True)
-            for section in ("vad", "merge"):
+            for section in ("vad", "verify", "merge"):
                 if section in updates:
                     updates[section] = {**values[section], **updates[section]}
             values.update(updates)

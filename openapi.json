@@ -374,7 +374,7 @@
           "settings"
         ],
         "summary": "Change defaults for future jobs without restarting",
-        "description": "Only supplied fields change. VAD and merge fields are merged; generation replaces the whole map (use {} to reset it). Submitted jobs retain their settings. Changes are persisted to `<data_dir>/runtime-settings.json` and survive restarts.",
+        "description": "Only supplied fields change. VAD, verification and merge fields are merged; generation replaces the whole map (use {} to reset it). Submitted jobs retain their settings. Changes are persisted to `<data_dir>/runtime-settings.json` and survive restarts.",
         "operationId": "update_runtime_settings_v1_settings_patch",
         "parameters": [
           {
@@ -3280,6 +3280,9 @@
           "vad": {
             "$ref": "#/components/schemas/VadSettings"
           },
+          "verify": {
+            "$ref": "#/components/schemas/VerifySettings"
+          },
           "merge": {
             "$ref": "#/components/schemas/MergeSettings"
           },
@@ -3550,6 +3553,37 @@
           "checked_files"
         ],
         "title": "VerifyResult"
+      },
+      "VerifySettings": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "min_speech_ms": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Min Speech Ms",
+            "default": 200
+          },
+          "min_speech_ratio": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Min Speech Ratio",
+            "default": 0.15
+          },
+          "max_chars_per_speech_s": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Max Chars Per Speech S",
+            "default": 15
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "VerifySettings"
       },
       "VersionInfo": {
         "properties": {

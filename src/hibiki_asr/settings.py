@@ -66,6 +66,15 @@ class VadSettings(BaseModel):
     threads: int = Field(0, ge=0, description="ONNX Runtime threads for VAD on CPU; 0 = half of the cores.")
 
 
+class VerifySettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    min_speech_ms: int = Field(200, ge=0)
+    min_speech_ratio: float = Field(0.15, ge=0, le=1)
+    max_chars_per_speech_s: float = Field(15, gt=0)
+
+
 class MergeSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -112,6 +121,7 @@ class RuntimeSettings(BaseModel):
 
     chunk_target_s: float = Field(30.0, gt=0.0, le=30.0)
     vad: VadSettings = Field(default_factory=VadSettings)
+    verify: VerifySettings = Field(default_factory=VerifySettings)
     merge: MergeSettings = Field(default_factory=MergeSettings)
     generation: dict[str, Any] = Field(
         default_factory=dict,

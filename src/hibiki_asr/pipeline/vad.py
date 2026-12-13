@@ -182,32 +182,41 @@ class AsmrVad:
         if samples.size == 0:
             return np.zeros(0, dtype=np.float32)
 
-        windows = -(-samples.size // self.window_samples)
-        probs: list[np.ndarray] = []
-        for index in range(windows):
+        # Neighbours split their overlap at the midpoint. The last full window
+        # ends on the last sample, even for audio ending between two frames.
+        width, frame = self.window_samples, self.frame_samples
+        last = max(0, len(samples) - width)
+        starts = [*range(0, last, 20 * self.sampling_rate), last]
+        frames = -(-len(samples) // frame)
+        out = np.empty(frames, dtype=np.float32)
+        left = 0
+        for index, start in enumerate(starts):
             check()
-            window = samples[index * self.window_samples : (index + 1) * self.window_samples]
+            window = samples[start : start + width]
             features = self.extractor(window)[None, :, :]
             logits = self.session.run(self._outputs, {self._input: features})[0][0]
-            probs.append(1.0 / (1.0 + np.exp(-logits)))
+            right = frames
+            if index + 1 < len(starts):
+                right = (start + width + starts[index + 1]) // (2 * frame)
+            base = -(-start // frame)
+            out[left:right] = 1.0 / (1.0 + np.exp(-logits[left - base : right - base]))
+            left = right
             if on_window is not None:
-                on_window(index + 1, windows)
+                on_window(index + 1, len(starts))
+        return out
 
-        frames = -(-samples.size // self.frame_samples)
-        return np.concatenate(probs)[:frames]
 
-    def speech_chunks(
-        self,
-        audio: np.ndarray,
-        options: VadOptions,
-        *,
-        check: CancelCheck = never_cancelled,
-        on_window: Callable[[int, int], None] | None = None,
-    ) -> list[dict[str, int]]:
-        probs = self.frame_probs(audio, check=check, on_window=on_window)
-        return speech_chunks_from_probs(
-            probs,
-            options,
-            frame_duration_ms=self.frame_duration_ms,
-            sampling_rate=self.sampling_rate,
-        )
+FRAME_MS = 20
+FRAME_SAMPLES = WHISPER_SAMPLING_RATE * FRAME_MS // 1000
+
+
+def speech_ranges(probs: np.ndarray, options: VadOptions, start: int, end: int) -> list[dict[str, int]]:
+    """Clip the intersecting frames to [start,end), returning chunk-relative sample offsets."""
+    first = start // FRAME_SAMPLES
+    offset = start % FRAME_SAMPLES
+    spans = speech_chunks_from_probs(probs[first : -(-end // FRAME_SAMPLES)], options)
+    return [
+        {"start": max(0, s["start"] - offset), "end": min(end - start, s["end"] - offset)}
+        for s in spans
+        if s["end"] > offset and s["start"] - offset < end - start
+    ]

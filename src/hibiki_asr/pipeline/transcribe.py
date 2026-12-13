@@ -1,4 +1,4 @@
-"""The transcription pipeline: outer VAD -> smart chunks -> per-chunk VAD + Whisper -> merge.
+"""The transcription pipeline: one VAD pass -> speech windows -> batched Whisper -> verify -> merge.
 
 Ported from Faster-Whisper-TransWithAI-ChickenRice v1.10 (MIT), see NOTICE. It is
 written against two small protocols so it can be tested without a GPU or model.
@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from ..settings import VerifySettings
 from .batch import BatchLimit, WindowDecoder, decode_batch
 from .cancel import CancelCheck, never_cancelled
 from .chunking import create_contiguous_chunks, speech_spans_from_vad
@@ -20,7 +21,8 @@ from .merge import MergeOptions, enforce_timeline, merge_segments
 from .segments import WindowDecode
 from .speech_map import SpeechTimeMap, concat_speech
 from .types import MAX_CHUNK_DURATION_S, WHISPER_SAMPLING_RATE, PipelineStats, Segment
-from .vad import VadOptions
+from .vad import VadOptions, speech_ranges
+from .verify import SpeechEvidence
 
 logger = logging.getLogger(__name__)
 
@@ -39,14 +41,13 @@ _VAD_SHARE = 0.15
 class SpeechDetector(Protocol):
     device: str
 
-    def speech_chunks(
+    def frame_probs(
         self,
         audio: np.ndarray,
-        options: VadOptions,
         *,
         check: CancelCheck = ...,
         on_window: Callable[[int, int], None] | None = ...,
-    ) -> list[dict[str, int]]: ...
+    ) -> np.ndarray: ...
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,7 @@ class PipelineOptions:
     language: str
     task: str  # "transcribe" | "translate"
     vad: VadOptions = field(default_factory=VadOptions)
+    verify: VerifySettings = field(default_factory=VerifySettings)
     merge: MergeOptions = field(default_factory=MergeOptions)
     generation: Mapping[str, Any] = field(default_factory=lambda: dict(DEFAULT_GENERATION))
     chunk_target_s: float = MAX_CHUNK_DURATION_S
@@ -130,7 +132,9 @@ def run_pipeline(
     def vad_window(done: int, total: int) -> None:
         on_progress("vad", _VAD_SHARE * done / total, f"detecting speech {done}/{total}")
 
-    outer = vad.speech_chunks(audio, options.vad, check=check, on_window=vad_window)
+    probs = vad.frame_probs(audio, check=check, on_window=vad_window)
+    evidence = SpeechEvidence(probs, options.vad, options.verify, stats)
+    outer = speech_ranges(probs, options.vad, 0, len(audio))
     speech_s = sum(c["end"] - c["start"] for c in outer) / sr
     if not outer:
         logger.info("no speech detected in %.1fs of audio", duration)
@@ -162,8 +166,16 @@ def run_pipeline(
                 check,
             )
             for win, decoded in zip(batch, results, strict=True):
+                if evidence.reject_window(
+                    win.original_ms(0), win.original_ms(win.length, is_end=True), decoded.no_speech_prob
+                ):
+                    stats.dropped_no_speech += len(decoded.segments)
+                    continue
                 produced, tail = restore(win, decoded, check, stats)
-                segments.extend(produced)
+                for segment in produced:
+                    verified = evidence.verify(segment)
+                    if verified is not None:
+                        segments.append(verified)
                 if tail is not None:
                     stats.refills += 1
                     pending.append(tail)
@@ -177,7 +189,7 @@ def run_pipeline(
         if end <= start:
             continue
 
-        inner = vad.speech_chunks(audio[start:end], options.vad, check=check)
+        inner = speech_ranges(probs, options.vad, start, end)
         if inner:
             stats.windows += 1
             pending.append(Window(concat_speech(audio[start:end], inner), SpeechTimeMap(inner, sr), start))

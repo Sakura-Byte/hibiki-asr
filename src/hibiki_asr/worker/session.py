@@ -229,6 +229,7 @@ class WorkerSession:
             language=req.language,
             task=req.task,
             vad=VadOptions(**req.vad),
+            verify=req.verify,
             merge=MergeOptions(**req.merge),
             generation={**DEFAULT_GENERATION, **req.generation},
             chunk_target_s=req.chunk_target_s,

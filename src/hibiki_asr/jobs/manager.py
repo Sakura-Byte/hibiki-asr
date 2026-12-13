@@ -349,6 +349,7 @@ class JobManager:
             allow_cpu_fallback=s.allow_cpu_fallback,
             vad=vad_settings_to_dict(s.vad),
             merge=s.merge.model_dump(),
+            verify=s.verify,
             generation=dict(s.generation),
             decode_batch_size=4 if s.decode_batch_size == "auto" else s.decode_batch_size,
             chunk_target_s=s.chunk_target_s,

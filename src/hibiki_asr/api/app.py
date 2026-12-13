@@ -184,7 +184,7 @@ def create_app(engine: Engine, *, on_restart: Callable[[], None] | None = None) 
         dependencies=protected,
         summary="Change defaults for future jobs without restarting",
         description=(
-            "Only supplied fields change. VAD and merge fields are merged; generation replaces the whole map "
+            "Only supplied fields change. VAD, verification and merge fields are merged; generation replaces the whole map "
             "(use {} to reset it). Submitted jobs retain their settings. Changes are persisted to "
             "`<data_dir>/runtime-settings.json` and survive restarts."
         ),

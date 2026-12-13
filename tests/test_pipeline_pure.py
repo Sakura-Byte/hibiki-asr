@@ -188,22 +188,15 @@ class FakeVad:
         self.ranges_s = ranges_s
         self.calls = 0
 
-    def speech_chunks(self, audio, options, *, check=lambda: None, on_window=None):
+    def frame_probs(self, audio, *, check=lambda: None, on_window=None):
         self.calls += 1
         check()
-        total = len(audio) / SR
-        out = []
-        base = 0.0 if len(audio) >= self._full_len else self._chunk_origin
-        for s, e in self.ranges_s:
-            s2, e2 = max(s - base, 0.0), min(e - base, total)
-            if e2 > s2:
-                out.append({"start": int(s2 * SR), "end": int(e2 * SR)})
+        probs = np.zeros(-(-len(audio) // 320))
+        for start, end in self.ranges_s:
+            probs[round(start * 50) : round(end * 50)] = 0.51
         if on_window:
             on_window(1, 1)
-        return out
-
-    _full_len = 0
-    _chunk_origin = 0.0
+        return probs
 
 
 class FakeModel:
@@ -218,7 +211,6 @@ class FakeModel:
 def test_pipeline_short_audio_single_chunk() -> None:
     audio = np.zeros(10 * SR, dtype=np.float32)
     vad = FakeVad([(2.0, 4.0)])
-    vad._full_len = len(audio)
     model = FakeModel()
     progress: list[tuple[str, float]] = []
 
@@ -226,11 +218,12 @@ def test_pipeline_short_audio_single_chunk() -> None:
         model=model,
         vad=vad,
         audio=audio,
-        options=PipelineOptions(language="ja", task="translate"),
+        options=PipelineOptions(language="ja", task="translate", vad=VadOptions(speech_pad_ms=0)),
         on_progress=lambda stage, frac, _msg: progress.append((stage, frac)),
     )
 
     assert result.segments == [Segment(2000, 4000, "hello")]
+    assert vad.calls == 1
     assert result.duration_s == 10.0
     assert result.speech_s == 2.0
     call = model.calls[0]
@@ -255,7 +248,6 @@ def test_pipeline_no_speech_returns_empty() -> None:
 def test_pipeline_cancels_between_segments() -> None:
     audio = np.zeros(10 * SR, dtype=np.float32)
     vad = FakeVad([(1.0, 3.0)])
-    vad._full_len = len(audio)
     state = {"n": 0}
 
     def check() -> None:
@@ -341,7 +333,7 @@ def test_twenty_seconds_of_speech_in_a_longer_chunk_never_maps_padding():
         model=Decoder(),
         vad=FakeVad([(2, 22)]),
         audio=np.zeros(round(28.6 * SR)),
-        options=PipelineOptions("ja", "translate"),
+        options=PipelineOptions("ja", "translate", vad=VadOptions(speech_pad_ms=0)),
     )
     assert result.segments == [Segment(3000, 22000, "real")]
     assert result.pipeline.dropped_padding == 4
