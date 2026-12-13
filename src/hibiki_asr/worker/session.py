@@ -19,7 +19,7 @@ from ..pipeline.transcribe import (
     DEFAULT_GENERATION,
     PipelineOptions,
     SpeechDetector,
-    WhisperLike,
+    WindowDecoder,
     run_pipeline,
 )
 from ..pipeline.vad import VadInitError, VadOptions
@@ -35,7 +35,7 @@ class Loaders(Protocol):
     def runtime(self) -> RuntimeFacts: ...
     def load_model(
         self, model_dir: Path, device: str, compute_type: str, cpu_threads: int
-    ) -> WhisperLike: ...
+    ) -> WindowDecoder: ...
     def load_vad(
         self, vad_dir: Path, feature_dir: Path, prefer_gpu: bool, threads: int
     ) -> SpeechDetector: ...
@@ -44,7 +44,7 @@ class Loaders(Protocol):
 
 @dataclass
 class _Loaded:
-    model: WhisperLike
+    model: WindowDecoder
     device: str
     compute_type: str
 

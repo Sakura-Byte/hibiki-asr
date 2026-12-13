@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from itertools import pairwise
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -11,6 +10,7 @@ import pytest
 from hibiki_asr.pipeline.cancel import JobCancelled
 from hibiki_asr.pipeline.chunking import create_contiguous_chunks, speech_spans_from_vad
 from hibiki_asr.pipeline.merge import MergeOptions, enforce_timeline, merge_segments
+from hibiki_asr.pipeline.segments import RawSegment, WindowDecode
 from hibiki_asr.pipeline.speech_map import SpeechTimeMap, concat_speech
 from hibiki_asr.pipeline.transcribe import PipelineOptions, run_pipeline
 from hibiki_asr.pipeline.types import Segment, SpeechSpan
@@ -210,10 +210,9 @@ class FakeModel:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    def transcribe(self, audio, **kwargs):
-        self.calls.append({"samples": len(audio), **kwargs})
-        # One segment covering the whole (speech-only) audio.
-        return iter([SimpleNamespace(start=0.0, end=len(audio) / SR, text=" hello ")]), SimpleNamespace()
+    def decode_windows(self, windows, options):
+        self.calls.extend({"samples": len(a), **vars(options)} for a in windows)
+        return [WindowDecode([RawSegment(0, len(a) / SR, " hello ")], 0, 0, 1, 0, False) for a in windows]
 
 
 def test_pipeline_short_audio_single_chunk() -> None:
@@ -235,7 +234,7 @@ def test_pipeline_short_audio_single_chunk() -> None:
     assert result.duration_s == 10.0
     assert result.speech_s == 2.0
     call = model.calls[0]
-    assert (call["language"], call["task"], call["vad_filter"]) == ("ja", "translate", False)
+    assert (call["language"], call["task"]) == ("ja", "translate")
     assert call["beam_size"] == 1 and call["repetition_penalty"] == 1.1
     assert call["samples"] == 2 * SR  # only the speech was decoded
     assert progress[0][0] == "vad" and progress[-1][0] == "transcribing"
@@ -278,3 +277,70 @@ def test_pipeline_rejects_bad_chunk_target() -> None:
             audio=np.zeros(SR, dtype=np.float32),
             options=PipelineOptions("ja", "transcribe", chunk_target_s=0),
         )
+
+
+def test_time_map_rejects_padding() -> None:
+    mapping = SpeechTimeMap([{"start": SR, "end": 2 * SR}], SR)
+    with pytest.raises(ValueError):
+        mapping.original_time(1.01, is_end=True)
+
+
+@pytest.mark.parametrize(
+    ("tokens", "expected", "exhausted"),
+    [
+        ([100, 1, 150, 150, 2, 200], [RawSegment(0, 1, "1"), RawSegment(1, 2, "2")], False),
+        ([100, 1, 150, 150, 2], [RawSegment(0, 1, "1")], True),
+        ([100], [], True),
+        ([], [], False),
+    ],
+)
+def test_decode_only_closed_timestamp_pairs(tokens, expected, exhausted):
+    from hibiki_asr.pipeline.segments import decode_segments
+
+    result = decode_segments(
+        tokens,
+        100,
+        lambda t: str(t[0]),
+        token_limit=max(1, len(tokens)),
+        avg_logprob=0,
+        no_speech_prob=0,
+        compression_ratio=1,
+        temperature=0,
+    )
+    assert result.segments == expected
+    assert result.exhausted == exhausted
+
+
+@pytest.mark.parametrize("exhausted", [True, False])
+def test_refills_only_consume_the_real_undecoded_tail(exhausted):
+    class Decoder:
+        def __init__(self):
+            self.lengths = []
+
+        def decode_windows(self, windows, options):
+            self.lengths.extend(len(a) / SR for a in windows)
+            return [WindowDecode([RawSegment(0, 2, "line")], 0, 0, 1, 0, exhausted) for _ in windows]
+
+    decoder = Decoder()
+    run_pipeline(
+        model=decoder,
+        vad=FakeVad([(0, 10)]),
+        audio=np.zeros(10 * SR),
+        options=PipelineOptions("ja", "translate"),
+    )
+    assert decoder.lengths == ([10, 8, 6] if exhausted else [10])
+
+
+def test_twenty_seconds_of_speech_in_a_longer_chunk_never_maps_padding():
+    class Decoder:
+        def decode_windows(self, windows, options):
+            segments = [RawSegment(1, 21, "real"), *[RawSegment(20.56 + i, 48.06, "fake") for i in range(4)]]
+            return [WindowDecode(segments, 0, 0, 1, 0, False)]
+
+    result = run_pipeline(
+        model=Decoder(),
+        vad=FakeVad([(2, 22)]),
+        audio=np.zeros(round(28.6 * SR)),
+        options=PipelineOptions("ja", "translate"),
+    )
+    assert result.segments == [Segment(3000, 22000, "real")]

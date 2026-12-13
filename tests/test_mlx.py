@@ -382,50 +382,9 @@ def test_repetition_penalty_follows_ctranslate2() -> None:
     np.testing.assert_allclose(out, [[1.0, -4.0, 1.0, -1.0], [2.0, -2.0, 1.0, -2.0]])
 
 
-def test_generation_options_are_translated_for_mlx_whisper(tmp_path: Path, caplog) -> None:
+def test_mlx_rejects_unsupported_compute_type(tmp_path: Path) -> None:
     pytest.importorskip("mlx_whisper")
     from hibiki_asr.worker.mlx_backend import MlxWhisper
-
-    write_tiny(tmp_path / "model.bin", tiny_whisper())
-    model = MlxWhisper(tmp_path, "float32")
-    options, penalty = model._options(
-        dict(
-            language="ja",
-            task="translate",
-            beam_size=5,
-            repetition_penalty=1.1,
-            log_prob_threshold=-0.5,
-            temperature=[0.0, 0.2],
-            condition_on_previous_text=False,
-            max_initial_timestamp=30,
-            vad_filter=False,
-            no_repeat_ngram_size=3,
-            initial_prompt=None,
-        )
-    )
-    assert penalty == 1.1
-    assert options == dict(
-        language="ja",
-        task="translate",
-        logprob_threshold=-0.5,
-        temperature=(0.0, 0.2),
-        condition_on_previous_text=False,
-        max_initial_timestamp=30,
-        initial_prompt=None,
-    )
-    assert (
-        "no beam search" in caplog.text
-        and "ignores the generation option 'no_repeat_ngram_size'" in caplog.text
-    )
-
-    options, _ = model._options(
-        dict(
-            compression_ratio_threshold=None,
-            log_prob_threshold=None,
-            no_speech_threshold=None,
-        )
-    )
-    assert options == dict(compression_ratio_threshold=None, logprob_threshold=None, no_speech_threshold=None)
 
     with pytest.raises(ValueError, match="not available on MLX"):
         MlxWhisper(tmp_path, "int8")

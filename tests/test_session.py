@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from helpers import RTX4090, hw, rt
 from hibiki_asr.diagnostics.schema import GpuInfo, Severity
+from hibiki_asr.pipeline.segments import RawSegment, WindowDecode
 from hibiki_asr.pipeline.vad import VadInitError
 from hibiki_asr.worker.protocol import Progress, RunCancelled, RunFailed, RunRequest, RunResult
 from hibiki_asr.worker.session import WorkerSession
@@ -33,8 +33,10 @@ class FakeModel:
     def __init__(self, device: str, compute: str) -> None:
         self.device, self.compute = device, compute
 
-    def transcribe(self, audio, **kwargs):
-        return iter([SimpleNamespace(start=0.0, end=len(audio) / SR, text=" こんにちは ")]), SimpleNamespace()
+    def decode_windows(self, windows, options):
+        return [
+            WindowDecode([RawSegment(0, len(a) / SR, " こんにちは ")], 0, 0, 1, 0, False) for a in windows
+        ]
 
 
 class FakeLoaders:
@@ -270,7 +272,7 @@ def test_cancel_is_honoured(when: str) -> None:
 
 def test_an_unexpected_error_still_produces_an_answer() -> None:
     class Exploding(FakeModel):
-        def transcribe(self, audio, **kwargs):
+        def decode_windows(self, windows, options):
             raise RuntimeError("kaboom")
 
     loaders = make_loaders(hw(), rt(0))
@@ -292,9 +294,9 @@ def test_generation_overrides_reach_the_model() -> None:
     seen: dict = {}
 
     class Recording(FakeModel):
-        def transcribe(self, audio, **kwargs):
-            seen.update(kwargs)
-            return super().transcribe(audio, **kwargs)
+        def decode_windows(self, windows, options):
+            seen.update(vars(options))
+            return super().decode_windows(windows, options)
 
     loaders = make_loaders(hw(), rt(0))
     loaders.load_model = lambda *a, **k: Recording("cpu", "int8")  # type: ignore[method-assign]
@@ -302,7 +304,7 @@ def test_generation_overrides_reach_the_model() -> None:
         WorkerSession(loaders),
         request(generation={"beam_size": 5, "temperature": [0.0, 0.2]}, language="ja", task="translate"),
     )
-    assert seen["beam_size"] == 5 and seen["temperature"] == [0.0, 0.2]
+    assert seen["beam_size"] == 5 and seen["temperature"] == 0.0
     assert seen["repetition_penalty"] == 1.1 and seen["language"] == "ja" and seen["task"] == "translate"
     assert Path(request().audio_path).name == "a.wav"
 

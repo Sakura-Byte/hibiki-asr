@@ -1,63 +1,27 @@
-"""Whisper on the Apple GPU through MLX. Imported lazily, only in the worker, only when the device is ``mlx``.
-
-mlx-whisper is used for what it does well (the model, the mel spectrogram, the 30 second window loop), and this
-module adds what the engine needs on top of it:
-
-* the weights come straight from the CTranslate2 ``model.bin`` the catalog installs (see ``ct2_weights``), so the
-  same model directory serves both backends;
-* ``repetition_penalty``, which the fine-tuned translation models are run with and mlx-whisper does not have;
-* faster-whisper's ``transcribe`` signature, which is the pipeline's ``WhisperLike`` protocol.
-
-mlx-whisper has no beam search: ``beam_size`` above 1 is decoded greedily (the engine's default is 1).
-"""
+"""Single-pass MLX decoder using the same CT2 weights and timestamp rules as the other devices."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import mlx.core as mx
-import mlx_whisper
 import numpy as np
 from mlx.utils import tree_flatten, tree_unflatten
 from mlx_whisper import decoding, whisper
-from mlx_whisper.transcribe import ModelHolder
+from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
+from mlx_whisper.tokenizer import get_tokenizer
 
+from ..pipeline.segments import WindowDecode, decode_segments
+from ..pipeline.transcribe import DecodeOptions
 from .ct2_weights import UnsupportedModel, dimensions, iter_whisper_weights, read_index
 
 logger = logging.getLogger(__name__)
 
 COMPUTE_TYPES = ("float16", "float32")
-
-# faster-whisper option -> mlx-whisper option. Options with the same meaning under another name.
-_RENAMED = {"log_prob_threshold": "logprob_threshold"}
-# Options mlx-whisper understands as they are.
-_PASSED = frozenset(
-    {
-        "language",
-        "task",
-        "temperature",
-        "compression_ratio_threshold",
-        "logprob_threshold",
-        "no_speech_threshold",
-        "condition_on_previous_text",
-        "initial_prompt",
-        "prefix",
-        "suppress_blank",
-        "suppress_tokens",
-        "without_timestamps",
-        "max_initial_timestamp",
-        "hallucination_silence_threshold",
-        "length_penalty",
-        "best_of",
-    }
-)
-# Handled here, or meaningless for this backend.
-_CONSUMED = frozenset({"beam_size", "patience", "repetition_penalty", "vad_filter"})
 
 
 class RepetitionPenalty(decoding.LogitFilter):  # type: ignore[misc]
@@ -130,7 +94,7 @@ def load_weights(model_dir: Path, dtype: Any) -> Any:
 
 
 class MlxWhisper:
-    """The pipeline's ``WhisperLike``, on MLX."""
+    device = "mlx"
 
     def __init__(self, model_dir: Path, compute_type: str = "float16") -> None:
         if compute_type not in COMPUTE_TYPES:
@@ -138,45 +102,47 @@ class MlxWhisper:
                 f"compute type {compute_type!r} is not available on MLX; use one of {', '.join(COMPUTE_TYPES)}"
             )
         self._fp16 = compute_type == "float16"
-        self._key = f"hibiki-asr:{model_dir}:{compute_type}"
-        self._model = load_weights(model_dir, mx.float16 if self._fp16 else mx.float32)
-        self._warned: set[str] = set()
+        self._dtype = mx.float16 if self._fp16 else mx.float32
+        self._model = load_weights(model_dir, self._dtype)
 
-    def _warn_once(self, key: str, message: str) -> None:
-        if key not in self._warned:
-            self._warned.add(key)
-            logger.warning("%s", message)
+    def _mel(self, audio: np.ndarray) -> mx.array:
+        mel = log_mel_spectrogram(audio, n_mels=self._model.dims.n_mels, padding=N_SAMPLES)
+        content = mel.shape[-2] - N_FRAMES
+        return pad_or_trim(mel[: min(N_FRAMES, content)], N_FRAMES, axis=-2).astype(self._dtype)
 
-    def _options(self, kwargs: dict[str, Any]) -> tuple[dict[str, Any], float]:
-        options: dict[str, Any] = {}
-        for name, value in kwargs.items():
-            name = _RENAMED.get(name, name)
-            if name in _PASSED:
-                options[name] = value
-            elif name not in _CONSUMED:
-                self._warn_once(name, f"the MLX backend ignores the generation option {name!r}")
-        if (kwargs.get("beam_size") or 1) > 1:
-            self._warn_once(
-                "beam_size", "the MLX backend has no beam search; decoding greedily (beam_size=1)"
+    def decode_windows(self, windows: Sequence[np.ndarray], options: DecodeOptions) -> list[WindowDecode]:
+        if options.beam_size > 1:
+            logger.warning("MLX has no beam search; using greedy decoding")
+        model = self._model
+        tokenizer = get_tokenizer(
+            model.is_multilingual,
+            num_languages=model.num_languages,
+            language=options.language,
+            task=options.task,
+        )
+        limit = min(options.max_new_tokens, model.dims.n_text_ctx // 2)
+        params = decoding.DecodingOptions(
+            language=options.language,
+            task=options.task,
+            fp16=self._fp16,
+            temperature=options.temperature,
+            max_initial_timestamp=options.max_initial_timestamp,
+            sample_len=limit,
+            prompt=options.initial_prompt,
+        )
+        mels = mx.stack([self._mel(audio) for audio in windows])
+        with _decoding_with(options.repetition_penalty):
+            results = decoding.decode(model, mels, params)
+        return [
+            decode_segments(
+                r.tokens,
+                tokenizer.timestamp_begin,
+                tokenizer.decode,
+                token_limit=limit,
+                avg_logprob=float(r.avg_logprob),
+                no_speech_prob=float(r.no_speech_prob),
+                compression_ratio=float(r.compression_ratio),
+                temperature=r.temperature,
             )
-        if isinstance(options.get("temperature"), list):
-            options["temperature"] = tuple(options["temperature"])
-        return options, float(kwargs.get("repetition_penalty") or 1.0)
-
-    def transcribe(self, audio: np.ndarray, **kwargs: Any) -> tuple[list[Any], Any]:
-        options, penalty = self._options(kwargs)
-        # mlx-whisper loads models by path through this holder; hand it ours for the call, and take it back so
-        # that dropping this object really frees the memory.
-        ModelHolder.model, ModelHolder.model_path = self._model, self._key
-        try:
-            with _decoding_with(penalty):
-                result = mlx_whisper.transcribe(
-                    audio, path_or_hf_repo=self._key, fp16=self._fp16, verbose=None, **options
-                )
-        finally:
-            ModelHolder.model, ModelHolder.model_path = None, None
-        segments = [
-            SimpleNamespace(start=float(s["start"]), end=float(s["end"]), text=str(s["text"]))
-            for s in result["segments"]
+            for r in results
         ]
-        return segments, SimpleNamespace(language=result.get("language"))

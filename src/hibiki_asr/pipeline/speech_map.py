@@ -25,9 +25,8 @@ def concat_speech(audio: np.ndarray, chunks: Sequence[Mapping[str, int]]) -> np.
 class SpeechTimeMap:
     """Translate times on the concatenated speech audio to times on the original audio."""
 
-    def __init__(self, chunks: Sequence[Mapping[str, int]], sampling_rate: int, precision: int = 2) -> None:
+    def __init__(self, chunks: Sequence[Mapping[str, int]], sampling_rate: int) -> None:
         self.sampling_rate = sampling_rate
-        self.precision = precision
         self._chunk_end_sample: list[int] = []
         self._silence_before_s: list[float] = []
 
@@ -39,12 +38,10 @@ class SpeechTimeMap:
             self._chunk_end_sample.append(chunk["end"] - silent_samples)
             self._silence_before_s.append(silent_samples / sampling_rate)
 
-    def _chunk_index(self, time: float, is_end: bool) -> int:
-        sample = int(time * self.sampling_rate)
-        if is_end and sample in self._chunk_end_sample:
-            return self._chunk_end_sample.index(sample)
-        return min(bisect.bisect(self._chunk_end_sample, sample), len(self._chunk_end_sample) - 1)
-
     def original_time(self, time: float, *, is_end: bool = False) -> float:
-        index = self._chunk_index(time, is_end)
-        return round(self._silence_before_s[index] + time, self.precision)
+        if not self._chunk_end_sample or not 0 <= time <= self._chunk_end_sample[-1] / self.sampling_rate:
+            raise ValueError("timestamp outside concatenated speech")
+        sample = round(time * self.sampling_rate)
+        search = bisect.bisect_left if is_end else bisect.bisect_right
+        index = min(search(self._chunk_end_sample, sample), len(self._chunk_end_sample) - 1)
+        return self._silence_before_s[index] + sample / self.sampling_rate

@@ -9,7 +9,7 @@ import numpy as np
 from ..diagnostics.probe import probe_hardware
 from ..diagnostics.runtime import collect_runtime_facts
 from ..diagnostics.schema import HardwareProbe, RuntimeFacts
-from ..pipeline.transcribe import SpeechDetector, WhisperLike
+from ..pipeline.transcribe import SpeechDetector, WindowDecoder
 from ..pipeline.types import WHISPER_SAMPLING_RATE
 from ..pipeline.vad import AsmrVad
 
@@ -21,15 +21,15 @@ class RealLoaders:
     def runtime(self) -> RuntimeFacts:
         return collect_runtime_facts()
 
-    def load_model(self, model_dir: Path, device: str, compute_type: str, cpu_threads: int) -> WhisperLike:
+    def load_model(self, model_dir: Path, device: str, compute_type: str, cpu_threads: int) -> WindowDecoder:
         if device == "mlx":
             from .mlx_backend import MlxWhisper
 
             return MlxWhisper(model_dir, compute_type)
 
-        from faster_whisper import WhisperModel
+        from .ct2_backend import Ct2Whisper
 
-        return WhisperModel(str(model_dir), device=device, compute_type=compute_type, cpu_threads=cpu_threads)
+        return Ct2Whisper(model_dir, device, compute_type, cpu_threads)
 
     def load_vad(self, vad_dir: Path, feature_dir: Path, prefer_gpu: bool, threads: int) -> SpeechDetector:
         return AsmrVad(
